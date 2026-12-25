@@ -1,91 +1,63 @@
-# SiPilah backend
+# SiPilah (API)
 
-FastAPI kecil untuk demo: menerima foto barang, mengenali kelompoknya memakai hasil
-notebook **SuperGallery** (DINOv3 + SigLIP2), lalu membalas kelompok, skor, dan
-5 kelompok paling mirip. Sekaligus menyajikan frontend `sipilah-fe` di satu alamat.
+FastAPI service for an e-waste sorting prototype: it takes a photo of an item and returns the visual group it belongs to, or says it is not recognized.
 
-```
-foto → putar EXIF → potong area barang (Canny, sama dengan notebook) → embedding DINOv3 & SigLIP2
-     → skor gabungan 0,55 : 0,45 ke tiap foto galeri → skor tertinggi per kelompok
-     → dikenali kalau skor ≥ TAU_ACCEPT dan selisih #1−#2 ≥ TAU_MARGIN, selain itu "belum" (Wadah Periksa)
-```
+**Result:** 1st place, Satria Data 2026 (demo for the final presentation)  
+**Team (UGM):** Muhammad Adib Naziri, Radistha, and Andi  
+**My role:** built the prototype app (this API and the [web interface](https://github.com/Nazirii/sipilah-frontend)); the recognition method was developed with my team
 
-Tidak ada database: galeri dimuat dari `.npy` + CSV ke RAM saat nyala, feedback ditulis ke `data/feedback.jsonl`.
+## How an item is recognized
 
-## Pasang (sekali)
-
-```bash
-cd sipilah-be
-python3 -m venv .venv && source .venv/bin/activate      # Python 3.10–3.12
-# torch: pilih salah satu
-pip install torch --index-url https://download.pytorch.org/whl/cpu   # laptop tanpa GPU NVIDIA
-pip install torch                                                     # laptop dengan GPU NVIDIA
-pip install -r requirements.txt
-cp .env.example .env
+```mermaid
+flowchart LR
+  P[Photo] --> C[Fix rotation, crop the item] --> D[DINOv3 embedding]
+  C --> S[SigLIP2 embedding]
+  D --> F[Weighted similarity 0.55 : 0.45]
+  S --> F
+  G[(Reference gallery)] --> F --> Q{Score and margin high enough?}
+  Q -- yes --> K[Recognized: group and bin]
+  Q -- no --> U[Not recognized: check bin]
 ```
 
-## Pasang model dari temanmu
+A group's score is the best match among its photos. An item is recognized only if the top score passes a threshold and clearly beats the second group.
 
-1. Ekstrak `SuperGallery_All_Artifacts.zip` ke `sipilah-be/artifacts/` (struktur di dalamnya biarkan apa adanya).
-   Yang dipakai: `models/dinov3`, `models/siglip2`, `<kode>/retrieval_export/`, `<kode>/supergallery_final/`,
-   `<kode>/roi/`, `<kode>/data_split.csv`. Folder lain (cache, embedding, clustering) boleh dihapus.
-2. Cek sambungan — embedding backend harus sama dengan notebook:
-   ```bash
-   python scripts/check_parity.py
-   ```
-3. Setel ambang. Tahap 1 cepat tanpa model, tahap 2 mengecek foto uji dan memilih foto contoh:
-   ```bash
-   python scripts/tune_threshold.py
-   python scripts/tune_threshold.py --check --accept 0.62 --margin 0.04 --examples 6
-   ```
-   Isi `TAU_ACCEPT` dan `TAU_MARGIN` di `.env`, buka `review/threshold_check.html` untuk dicek mata.
-4. Isi data frontend:
-   ```bash
-   python scripts/export_fe.py
-   ```
-   Lalu isi `cluster_labels.csv` (nama, family, bin, hazard, steps) dengan melihat
-   `review/contact_sheets/<ID>.jpg`, dan jalankan `export_fe.py` sekali lagi.
+## Main decisions
 
-## Jalankan
+| Decision | Reason |
+|---|---|
+| Two encoders combined | they capture different visual cues |
+| Accept threshold plus margin | rejects both unfamiliar and ambiguous items |
+| No database; gallery held in memory | enough for a prototype and simple to run |
+| Same crop code as the training notebook, with a parity script | keeps serving embeddings consistent with the gallery |
+| Skip repeated frames in live mode | one item is not counted twice |
 
-```bash
-cd ../sipilah-fe && npm run build && cd ../sipilah-be
-uvicorn app.main:app --env-file .env --port 8000
-```
+## Endpoints
 
-Buka **http://localhost:8000**. Kamera browser hanya jalan di `localhost` atau HTTPS, jadi
-buka dari laptop yang menjalankan backend.
-
-Kalau artefak/model gagal dimuat, server tetap nyala: `/health` membalas `ok: false` beserta
-alasannya dan FE otomatis berjalan dalam mode simulasi.
-
-## Endpoint
-
-| | Path | Isi |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | status siap, encoder, jumlah kelompok/foto galeri, ambang aktif |
-| POST | `/infer?source=photo\|live` | multipart `image` → `{objects:[{bbox, status, cluster, score, margin, reason, gate, top}], latency_ms, duplicate}` |
-| POST | `/feedback` | `{item_id, cluster, score, source, image?}` → `data/feedback.jsonl` (+ JPG) |
-| GET | `/` | build FE (`FE_DIST`) |
+| GET | `/health` | model status and active thresholds |
+| POST | `/infer` | image in, group, score, and top 5 out |
+| POST | `/feedback` | operator correction |
 
-`status` = `dikenali` atau `belum`. `reason` untuk `belum`: `low_score` (kurang mirip) atau
-`ambiguous` (mirip dua kelompok sekaligus). `gate` = status asli notebook (KNOWN/REVIEW/UNKNOWN).
+## Run locally
 
-## Develop & tes tanpa model
+Requires Python 3.10+. The trained artifacts are not in this repository, so this runs with a stand-in encoder that shows the flow, not real accuracy.
 
 ```bash
+git clone https://github.com/Nazirii/sipilah-frontend sipilah-fe
+git clone https://github.com/Nazirii/sipilah-backend sipilah-be
+cd sipilah-be
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
 python scripts/make_fake_artifacts.py --images ../sipilah-fe/public/images/sample --out artifacts_fake
 ARTIFACTS_DIR=artifacts_fake ENCODER=fake uvicorn app.main:app --port 8000
 python -m pytest -q
 ```
 
-## Struktur
+With the real artifacts, also install PyTorch and put them in `artifacts/`.
 
-```
-app/settings.py   baca .env
-app/vision.py     buka foto, roi_crop & letterbox (salinan notebook), encoder HF / tiruan
-app/engine.py     cari & muat artefak, galeri, skor per kelompok, keputusan, cegah dobel
-app/schemas.py    bentuk JSON
-app/main.py       FastAPI + sajikan FE
-scripts/          make_fake_artifacts, check_parity, tune_threshold, export_fe
-```
+## Limitations
+
+- A prototype for a presentation, not tested in a real sorting facility.
+- One item per photo.
+- Thresholds were set by inspection, without product-identity ground truth.
