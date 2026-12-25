@@ -1,5 +1,7 @@
 # SiPilah (API)
 
+![A conveyor of e-waste photos, each tagged with the group it belongs to](docs/images/banner.jpg)
+
 FastAPI service for an e-waste sorting prototype: it takes a photo of an item and returns the visual group it belongs to, or says it is not recognized.
 
 **Result:** 1st place, Satria Data 2026 (demo for the final presentation)  
